@@ -1,162 +1,253 @@
-import axios, { AxiosResponse } from "axios";
-import { BASE_URL } from "./constants";
+import axios from "axios";
+import { ROBOT_API_URL, ROBOT_REQUEST_TIMEOUT_MS } from "./constants";
 import {
   CurrentStatus,
+  isValidMoveCommand,
+  MoveCommand,
   MovementMode,
   RawCurrentStatus,
+  VALID_MOVE_COMMANDS,
   WaterBombMode,
 } from "./types";
 
-export type MoveCommand =
-  | "forward"
-  | "backward"
-  | "turn_left"
-  | "turn_right"
-  | "stop"
-  | "stop_motors";
+export { isValidMoveCommand, VALID_MOVE_COMMANDS };
+export type { MoveCommand };
 
-export const backendClient = axios.create({
-  baseURL: BASE_URL,
-});
+export class RobotApiError extends Error {
+  public readonly statusCode: number;
+  public readonly code: string;
 
-export async function moveRobot(command: MoveCommand): Promise<CurrentStatus> {
-  const response = await backendClient.post<MovementResponse>(
-    "/control-robot",
-    {
-      action: command,
-    }
-  );
-
-  if (response.data.status !== "success") {
-    throw new Error("Error sending command to robot");
+  constructor(message: string, statusCode = 502, code = "ROBOT_API_ERROR") {
+    super(message);
+    this.name = "RobotApiError";
+    this.statusCode = statusCode;
+    this.code = code;
   }
-
-  return formatCurrentStatus(response.data.current_status);
 }
 
-export async function getSensorData(): Promise<any> {
-  const response = await backendClient.get<SensorsResponse>("/sensors");
-  console.log(response.data.data);
-  if (response.data.status !== "success") {
-    throw new Error("Error sending command to robot");
+export const backendClient = axios.create({
+  baseURL: ROBOT_API_URL,
+  timeout: ROBOT_REQUEST_TIMEOUT_MS,
+  headers: {
+    "Content-Type": "application/json",
+  },
+});
+
+function handleAxiosError(error: unknown, fallbackMessage: string): never {
+  if (error instanceof RobotApiError) {
+    throw error;
   }
-  console.log("hola", response.data.data);
-  return response.data.data;
+
+  if (axios.isAxiosError(error)) {
+    if (error.code === "ECONNABORTED") {
+      throw new RobotApiError(
+        `Timeout (${ROBOT_REQUEST_TIMEOUT_MS}ms) al comunicar con la Raspberry Pi (${ROBOT_API_URL})`,
+        504,
+        "ROBOT_TIMEOUT"
+      );
+    }
+
+    if (error.response) {
+      const detail =
+        typeof error.response.data === "object" && error.response.data !== null
+          ? JSON.stringify(error.response.data)
+          : String(error.response.data || error.response.statusText);
+      throw new RobotApiError(
+        `La Raspberry Pi respondió con HTTP ${error.response.status}: ${detail}`,
+        error.response.status >= 400 && error.response.status < 500
+          ? error.response.status
+          : 502,
+        "ROBOT_HTTP_ERROR"
+      );
+    }
+
+    throw new RobotApiError(
+      `No se pudo conectar con la Raspberry Pi (${ROBOT_API_URL}): ${error.message}`,
+      503,
+      "ROBOT_UNREACHABLE"
+    );
+  }
+
+  const message = error instanceof Error ? error.message : String(error);
+  throw new RobotApiError(`${fallbackMessage}: ${message}`, 500, "UNKNOWN_ERROR");
+}
+
+export async function moveRobot(command: unknown): Promise<CurrentStatus> {
+  if (!isValidMoveCommand(command)) {
+    throw new RobotApiError(
+      `Acción inválida "${String(command)}". Valores permitidos: ${VALID_MOVE_COMMANDS.join(", ")}`,
+      400,
+      "INVALID_ACTION"
+    );
+  }
+
+  try {
+    const response = await backendClient.post<MovementResponse>(
+      "/control-robot",
+      {
+        action: command,
+      }
+    );
+
+    if (response.data?.status !== "success" || !response.data.current_status) {
+      throw new RobotApiError(
+        "Respuesta inesperada de la Raspberry Pi al enviar comando de movimiento",
+        502,
+        "INVALID_ROBOT_RESPONSE"
+      );
+    }
+
+    return formatCurrentStatus(response.data.current_status);
+  } catch (error) {
+    handleAxiosError(error, "Error enviando comando de movimiento al robot");
+  }
+}
+
+export async function stopRobot(): Promise<CurrentStatus> {
+  return moveRobot("stop");
+}
+
+export async function stopRobotSafely(reason: string): Promise<CurrentStatus | null> {
+  try {
+    console.log(`[Safety Stop] Enviando "stop" al robot (${reason})`);
+    return await stopRobot();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[Safety Stop] Error al detener el robot (${reason}): ${message}`);
+    return null;
+  }
+}
+
+export async function getSensorData(): Promise<number[]> {
+  try {
+    const response = await backendClient.get<SensorsResponse>("/sensors");
+    if (response.data?.status !== "success") {
+      throw new RobotApiError("Error obteniendo datos de sensores", 502);
+    }
+    return response.data.data;
+  } catch (error) {
+    handleAxiosError(error, "Error obteniendo datos de sensores");
+  }
 }
 
 export async function changeSpeed(
   movement_speed: number
 ): Promise<CurrentStatus> {
-  const response = await backendClient.put<MovementResponse>("/change-speed", {
-    movement_speed,
-  });
+  try {
+    const response = await backendClient.put<MovementResponse>("/change-speed", {
+      movement_speed,
+    });
 
-  if (response.data.status !== "success") {
-    throw new Error("Error changing speed");
+    if (response.data?.status !== "success") {
+      throw new RobotApiError("Error cambiando velocidad", 502);
+    }
+
+    return formatCurrentStatus(response.data.current_status);
+  } catch (error) {
+    handleAxiosError(error, "Error cambiando velocidad");
   }
-
-  return formatCurrentStatus(response.data.current_status);
 }
 
 export async function changeMode(
   movement_mode: MovementMode
 ): Promise<CurrentStatus> {
-  const response = await backendClient.put<ChangeModeResponse>("/change-mode", {
-    movement_mode,
-  });
+  try {
+    const response = await backendClient.put<ChangeModeResponse>("/change-mode", {
+      movement_mode,
+    });
 
-  if (response.data.status !== "success") {
-    throw new Error("Error changing mode");
+    if (response.data?.status !== "success") {
+      throw new RobotApiError("Error cambiando modo", 502);
+    }
+
+    return formatCurrentStatus(response.data.current_status);
+  } catch (error) {
+    handleAxiosError(error, "Error cambiando modo");
   }
-
-  return formatCurrentStatus(response.data.current_status);
 }
 
 export async function changeWaterBombMode(
   water_bomb_mode: WaterBombMode
 ): Promise<{ mode: WaterBombMode }> {
-  const response = await backendClient.put<ChangeWaterBombModeResponse>(
-    "/change-water-bomb-mode",
-    {
-      mode: water_bomb_mode,
+  try {
+    const response = await backendClient.put<ChangeWaterBombModeResponse>(
+      "/change-water-bomb-mode",
+      {
+        mode: water_bomb_mode,
+      }
+    );
+
+    if (response.data?.status !== "success") {
+      throw new RobotApiError("Error cambiando modo de bomba de agua", 502);
     }
-  );
 
-  if (response.data.status !== "success") {
-    throw new Error("Error changing mode");
+    return { mode: water_bomb_mode };
+  } catch (error) {
+    handleAxiosError(error, "Error cambiando modo de bomba de agua");
   }
-
-  return { mode: water_bomb_mode };
 }
 
 export async function changeTarget(targetCoords: {
   latitude: number;
   longitude: number;
 }): Promise<CurrentStatus> {
-  const response = await backendClient.put<ChangeTargetResponse>(
-    "/change-target",
-    {
-      data: JSON.stringify({
-        latitude: targetCoords.latitude,
-        longitude: targetCoords.longitude,
-      }),
+  try {
+    const response = await backendClient.put<ChangeTargetResponse>(
+      "/change-target",
+      {
+        data: JSON.stringify({
+          latitude: targetCoords.latitude,
+          longitude: targetCoords.longitude,
+        }),
+      }
+    );
+
+    if (response.data?.status !== "success") {
+      throw new RobotApiError("Error cambiando coordenadas destino", 502);
     }
-  );
 
-  if (response.data.status !== "success") {
-    throw new Error("Error changing target");
+    return formatCurrentStatus(response.data.current_status);
+  } catch (error) {
+    handleAxiosError(error, "Error cambiando coordenadas destino");
   }
-
-  return formatCurrentStatus(response.data.current_status);
 }
 
-/*
-@app.put("/change-target")
-async def change_target(command: Command):
-    print("change_target")
-    print(command)
-
-    global target_coords
-    target_coords = command.target_coords
-
-    return {
-            "status": "success",
-            "target_coords": target_coords,
-            "current_status": get_current_status()
-        }
-*/
-
 export async function getCurrentStatus(): Promise<CurrentStatus> {
-  const response = await backendClient.get<CurrentStatusResponse>(
-    "/current-status"
-  );
+  try {
+    const response = await backendClient.get<CurrentStatusResponse>(
+      "/current-status"
+    );
 
-  if (response.data.status !== "success") {
-    throw new Error("Error getting current status");
+    if (response.data?.status !== "success" || !response.data.current_status) {
+      throw new RobotApiError("Error obteniendo estado actual del robot", 502);
+    }
+
+    return formatCurrentStatus(response.data.current_status);
+  } catch (error) {
+    handleAxiosError(error, "Error obteniendo estado actual del robot");
   }
-
-  return formatCurrentStatus(response.data.current_status);
 }
 
 function formatCurrentStatus(
   rawCurrentStatus: RawCurrentStatus
 ): CurrentStatus {
   return {
-    movementMode: rawCurrentStatus.movement_mode,
-    running: rawCurrentStatus.running,
-    bombIsOn: rawCurrentStatus.bombIsOn,
-    movementSpeed: rawCurrentStatus.movement_speed,
+    movementMode: rawCurrentStatus.movement_mode ?? MovementMode.CONTROL,
+    running: Boolean(rawCurrentStatus.running),
+    bombIsOn: rawCurrentStatus.bombIsOn ?? false,
+    movementSpeed: rawCurrentStatus.movement_speed ?? 0,
     targetCoords: {
-      latitude: rawCurrentStatus.target_coords.latitude,
-      longitude: rawCurrentStatus.target_coords.longitude,
+      latitude: rawCurrentStatus.target_coords?.latitude ?? 0,
+      longitude: rawCurrentStatus.target_coords?.longitude ?? 0,
     },
-    targetOrientation: rawCurrentStatus.target_orientation,
+    targetOrientation: rawCurrentStatus.target_orientation ?? 0,
   };
 }
 
 export interface MovementResponse {
   status: string;
-  command: string;
+  action?: MoveCommand;
+  command?: string;
   current_status: RawCurrentStatus;
 }
 
