@@ -15,16 +15,21 @@ import {
 } from "./backend-client";
 import { initServer } from "./bootstrap/server";
 import { ROBOT_API_URL } from "./constants";
+import { isValidJson } from "./helpers";
 import {
   LocationData,
+  RawLocationData,
   Coords,
   CurrentStatus,
+  DEFAULT_ENABLED_MODULES,
+  EnabledModules,
   MovementMode,
+  normalizeEnabledModules,
   WaterBombMode,
 } from "./types";
 
 const {
-  // gpsSocket,
+  gpsSocket,
   cameraSocket,
   app,
   io,
@@ -35,6 +40,7 @@ console.log("Server is running");
 let lastBotVideoFrame: string = "";
 let lastSensorData: number[] = [];
 let bombMode: WaterBombMode;
+let hasGpsData = false;
 
 let lastBotLocationData: LocationData = {
   coors: {
@@ -56,6 +62,41 @@ let lastBotCurrentStatus: CurrentStatus = {
 };
 
 const clientsPool = new Set<Socket>();
+const clientModules = new Map<Socket, EnabledModules>();
+
+function getClientModules(socket: Socket): EnabledModules {
+  return clientModules.get(socket) ?? DEFAULT_ENABLED_MODULES;
+}
+
+function getActiveModulesSummary(): Record<keyof EnabledModules, number> {
+  const summary: Record<keyof EnabledModules, number> = {
+    motors: 0,
+    gps: 0,
+    camera: 0,
+    arduino: 0,
+    waterbomb: 0,
+  };
+
+  clientsPool.forEach((socket) => {
+    const mods = getClientModules(socket);
+    if (mods.motors) summary.motors += 1;
+    if (mods.gps) summary.gps += 1;
+    if (mods.camera) summary.camera += 1;
+    if (mods.arduino) summary.arduino += 1;
+    if (mods.waterbomb) summary.waterbomb += 1;
+  });
+
+  return summary;
+}
+
+function anyClientUsesMotors(): boolean {
+  for (const socket of clientsPool) {
+    if (getClientModules(socket).motors) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // Waypoints Mode
 const waypointsCoors: Coords[] = [];
@@ -76,7 +117,12 @@ function emitRobotError(socket: Socket, event: string, error: unknown): void {
 
 function broadcastCurrentStatus(status: CurrentStatus): void {
   lastBotCurrentStatus = status;
-  io.emit("receive-current-status", lastBotCurrentStatus);
+  clientsPool.forEach((socket) => {
+    const mods = getClientModules(socket);
+    if (mods.motors || mods.waterbomb || mods.gps) {
+      socket.emit("receive-current-status", lastBotCurrentStatus);
+    }
+  });
 }
 
 // ==========================================
@@ -88,6 +134,10 @@ app.get("/health", (_req: Request, res: Response) => {
     status: "ok",
     robotApiUrl: ROBOT_API_URL,
     connectedClients: clientsPool.size,
+    activeModulesByClients: getActiveModulesSummary(),
+    gpsConnected: gpsSocket.isConnected(),
+    cameraConnected: cameraSocket.isConnected(),
+    currentLocation: hasGpsData ? lastBotLocationData : null,
     currentStatus: lastBotCurrentStatus,
   });
 });
@@ -136,17 +186,79 @@ app.post("/control-robot", async (req: Request, res: Response) => {
 });
 
 // ==========================================
+// Streaming de GPS (Robot -> Node -> Frontend)
+// ==========================================
+
+gpsSocket.onMessage((rawData) => {
+  const txtJson = rawData.toString();
+  if (!isValidJson(txtJson)) {
+    console.error("Invalid JSON data on GPS socket");
+    return;
+  }
+
+  const data = JSON.parse(txtJson) as Partial<RawLocationData>;
+  const rawCoords = data?.coordinates?.coordinates;
+  if (!Array.isArray(rawCoords) || rawCoords.length < 2) {
+    console.warn("Payload GPS sin coordenadas válidas:", txtJson);
+    return;
+  }
+
+  const longitude = Number(rawCoords[0]);
+  const latitude = Number(rawCoords[1]);
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    longitude < -180 ||
+    longitude > 180
+  ) {
+    console.warn("Coordenadas GPS fuera de rango:", rawCoords);
+    return;
+  }
+
+  const orientation = Number.isFinite(Number(data.orientation))
+    ? Number(data.orientation)
+    : lastBotLocationData.orientation;
+  const speed = Number.isFinite(Number(data.speed))
+    ? Number(data.speed)
+    : lastBotLocationData.speed;
+
+  const coords: Coords = {
+    latitude,
+    longitude,
+  };
+
+  lastBotLocationData = {
+    coors: coords,
+    orientation,
+    speed,
+  };
+  hasGpsData = true;
+
+  clientsPool.forEach((socket) => {
+    if (getClientModules(socket).gps) {
+      socket.emit("receive-gps-update", coords);
+      socket.emit("receive-gps-speed", speed);
+      socket.emit("receive-gps-orientation", orientation);
+    }
+  });
+});
+
+// ==========================================
 // Streaming de cámara
 // ==========================================
 
-cameraSocket.onmessage = (event) => {
-  const base64Image = event.data.toString();
+cameraSocket.onMessage((rawData) => {
+  const base64Image = rawData.toString();
   lastBotVideoFrame = base64Image;
 
   clientsPool.forEach((socket) => {
-    socket.emit("receive-video-stream", base64Image);
+    if (getClientModules(socket).camera) {
+      socket.emit("receive-video-stream", base64Image);
+    }
   });
-};
+});
 
 // ==========================================
 // Conexiones Socket.IO (Frontend)
@@ -155,13 +267,24 @@ cameraSocket.onmessage = (event) => {
 io.on("connection", (socket) => {
   console.log(`Cliente conectado (${socket.id})`);
   clientsPool.add(socket);
+  clientModules.set(socket, { ...DEFAULT_ENABLED_MODULES });
+
+  // Enviar última ubicación GPS conocida inmediatamente si ya existe
+  if (hasGpsData && getClientModules(socket).gps) {
+    socket.emit("receive-gps-update", lastBotLocationData.coors);
+    socket.emit("receive-gps-speed", lastBotLocationData.speed);
+    socket.emit("receive-gps-orientation", lastBotLocationData.orientation);
+  }
 
   // Enviar estado conocido inmediatamente y refrescar desde el robot si responde
   socket.emit("receive-current-status", lastBotCurrentStatus);
   getCurrentStatus()
     .then((status) => {
       lastBotCurrentStatus = status;
-      socket.emit("receive-current-status", lastBotCurrentStatus);
+      const mods = getClientModules(socket);
+      if (mods.motors || mods.waterbomb || mods.gps) {
+        socket.emit("receive-current-status", lastBotCurrentStatus);
+      }
     })
     .catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
@@ -170,8 +293,29 @@ io.on("connection", (socket) => {
       );
     });
 
+  // Actualizar módulos activos para este cliente
+  socket.on("set-active-modules", (rawModules: unknown) => {
+    const previous = getClientModules(socket);
+    const updated = normalizeEnabledModules(rawModules, previous);
+    clientModules.set(socket, updated);
+    console.log(
+      `Módulos activos (${socket.id}): ${JSON.stringify(updated)}`
+    );
+
+    if (updated.gps && !previous.gps && hasGpsData) {
+      socket.emit("receive-gps-update", lastBotLocationData.coors);
+      socket.emit("receive-gps-speed", lastBotLocationData.speed);
+      socket.emit("receive-gps-orientation", lastBotLocationData.orientation);
+    }
+  });
+
   // Control continuo de motores: forward | backward | turn_left | turn_right | stop
   socket.on("move", async (command: unknown) => {
+    if (!getClientModules(socket).motors) {
+      console.log(`Evento "move" ignorado (${socket.id}): módulo motors desactivado.`);
+      return;
+    }
+
     if (!isValidMoveCommand(command)) {
       emitRobotError(
         socket,
@@ -196,6 +340,11 @@ io.on("connection", (socket) => {
 
   // Alias explícito para parada de emergencia o al soltar el control
   socket.on("stop", async () => {
+    if (!getClientModules(socket).motors) {
+      console.log(`Evento "stop" ignorado (${socket.id}): módulo motors desactivado.`);
+      return;
+    }
+
     console.log(`Parada recibida (${socket.id})`);
     try {
       const updatedStatus = await moveRobot("stop");
@@ -206,6 +355,11 @@ io.on("connection", (socket) => {
   });
 
   socket.on("sensors", async () => {
+    if (!getClientModules(socket).arduino) {
+      console.log(`Evento "sensors" ignorado (${socket.id}): módulo arduino desactivado.`);
+      return;
+    }
+
     try {
       lastSensorData = await getSensorData();
       console.log("lastSensorData ", lastSensorData);
@@ -217,6 +371,11 @@ io.on("connection", (socket) => {
 
   // Esto cambia la velocidad teorica si llegase a implementarse en el frontend y el python
   socket.on("speed", async (speed: number) => {
+    if (!getClientModules(socket).motors) {
+      console.log(`Evento "speed" ignorado (${socket.id}): módulo motors desactivado.`);
+      return;
+    }
+
     console.log(`Velocidad recibida: ${speed}`);
     try {
       const updatedStatus = await changeSpeed(speed);
@@ -228,6 +387,11 @@ io.on("connection", (socket) => {
 
   // Cambiar el modo
   socket.on("change-mode", async (mode: MovementMode) => {
+    if (!getClientModules(socket).motors) {
+      console.log(`Evento "change-mode" ignorado (${socket.id}): módulo motors desactivado.`);
+      return;
+    }
+
     console.log(`Modo recibido: ${mode}`);
     try {
       const updatedStatus = await changeMode(mode);
@@ -239,11 +403,18 @@ io.on("connection", (socket) => {
 
   // Cambiar el modo de la bomba
   socket.on("change-water-bomb-mode", async (mode: WaterBombMode) => {
+    if (!getClientModules(socket).waterbomb) {
+      console.log(
+        `Evento "change-water-bomb-mode" ignorado (${socket.id}): módulo waterbomb desactivado.`
+      );
+      return;
+    }
+
     console.log(`Modo de bomba recibido: ${mode}`);
     try {
       const response = await changeWaterBombMode(mode);
       bombMode = response.mode;
-      socket.emit("receive-water-bomb-status", lastBotCurrentStatus);
+      socket.emit("receive-water-bomb-status", bombMode);
     } catch (error) {
       emitRobotError(socket, "change-water-bomb-mode", error);
     }
@@ -253,6 +424,13 @@ io.on("connection", (socket) => {
   socket.on(
     "change-target",
     async (_targetCoords: { position: { lat: number; lng: number } }) => {
+      if (!getClientModules(socket).gps) {
+        console.log(
+          `Evento "change-target" ignorado (${socket.id}): módulo gps desactivado.`
+        );
+        return;
+      }
+
       console.log(`Target recibido: ${JSON.stringify(_targetCoords)}`);
       const targetCoords = {
         latitude: _targetCoords.position.lat,
@@ -276,10 +454,16 @@ io.on("connection", (socket) => {
     }
   );
 
-  // Parada de seguridad al perder la conexión del cliente
+  // Parada de seguridad al perder la conexión del cliente (solo si tenía motores activos)
   socket.on("disconnect", async (reason) => {
     console.log(`Cliente desconectado (${socket.id}): ${reason}`);
+    const hadMotorsEnabled = getClientModules(socket).motors;
     clientsPool.delete(socket);
+    clientModules.delete(socket);
+
+    if (!hadMotorsEnabled) {
+      return;
+    }
 
     const stoppedStatus = await stopRobotSafely(
       `cliente desconectado (${socket.id}: ${reason})`
@@ -292,8 +476,13 @@ io.on("connection", (socket) => {
 
 // Parada de seguridad si se detiene el servidor Node
 async function handleServerShutdown(signal: string): Promise<void> {
-  console.log(`Señal ${signal} recibida. Deteniendo motores antes de salir...`);
-  await stopRobotSafely(`apagado del servidor (${signal})`);
+  console.log(`Señal ${signal} recibida. Cerrando conexiones...`);
+  const shouldStopMotors = anyClientUsesMotors() || lastBotCurrentStatus.running;
+  gpsSocket.close();
+  cameraSocket.close();
+  if (shouldStopMotors) {
+    await stopRobotSafely(`apagado del servidor (${signal})`);
+  }
   process.exit(0);
 }
 

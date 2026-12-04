@@ -64,3 +64,49 @@ export interface CurrentStatus {
   targetCoords: Coords;
   targetOrientation: number;
 }
+
+export interface EnabledModules {
+  motors: boolean;
+  gps: boolean;
+  camera: boolean;
+  arduino: boolean;
+  waterbomb: boolean;
+}
+
+export const DEFAULT_ENABLED_MODULES: EnabledModules = {
+  motors: true,
+  gps: true,
+  camera: true,
+  arduino: true,
+  waterbomb: true,
+};
+
+export function normalizeEnabledModules(
+  raw: unknown,
+  fallback: EnabledModules = DEFAULT_ENABLED_MODULES
+): EnabledModules {
+  if (typeof raw !== "object" || raw === null) {
+    return { ...fallback };
+  }
+
+  const candidate = raw as Partial<Record<keyof EnabledModules, unknown>>;
+  return {
+    motors:
+      typeof candidate.motors === "boolean"
+        ? candidate.motors
+        : fallback.motors,
+    gps: typeof candidate.gps === "boolean" ? candidate.gps : fallback.gps,
+    camera:
+      typeof candidate.camera === "boolean"
+        ? candidate.camera
+        : fallback.camera,
+    arduino:
+      typeof candidate.arduino === "boolean"
+        ? candidate.arduino
+        : fallback.arduino,
+    waterbomb:
+      typeof candidate.waterbomb === "boolean"
+        ? candidate.waterbomb
+        : fallback.waterbomb,
+  };
+}
