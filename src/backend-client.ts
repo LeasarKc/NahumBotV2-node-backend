@@ -2,10 +2,12 @@ import axios from "axios";
 import { ROBOT_API_URL, ROBOT_REQUEST_TIMEOUT_MS } from "./constants";
 import {
   CurrentStatus,
+  formatMotorTelemetry,
   isValidMoveCommand,
   MoveCommand,
   MovementMode,
   RawCurrentStatus,
+  TrajectoryLogData,
   VALID_MOVE_COMMANDS,
   WaterBombMode,
 } from "./types";
@@ -228,6 +230,38 @@ export async function getCurrentStatus(): Promise<CurrentStatus> {
   }
 }
 
+export async function getTrajectoryLog(): Promise<TrajectoryLogData> {
+  try {
+    const response = await backendClient.get<TrajectoryLogResponse>(
+      "/trajectory-log",
+      {
+        timeout: Math.max(ROBOT_REQUEST_TIMEOUT_MS, 5000),
+      }
+    );
+
+    if (response.data?.status !== "success") {
+      throw new RobotApiError(
+        "Error obteniendo el archivo de trayectoria del robot",
+        502
+      );
+    }
+
+    return {
+      exists: Boolean(response.data.exists),
+      logging_active: Boolean(response.data.logging_active),
+      filename: response.data.filename || "trayectoria.csv",
+      csv: typeof response.data.csv === "string" ? response.data.csv : "",
+      rows: Array.isArray(response.data.rows) ? response.data.rows : [],
+      summary: response.data.summary ?? null,
+    };
+  } catch (error) {
+    handleAxiosError(
+      error,
+      "Error obteniendo el archivo de trayectoria del robot"
+    );
+  }
+}
+
 function formatCurrentStatus(
   rawCurrentStatus: RawCurrentStatus
 ): CurrentStatus {
@@ -241,6 +275,9 @@ function formatCurrentStatus(
       longitude: rawCurrentStatus.target_coords?.longitude ?? 0,
     },
     targetOrientation: rawCurrentStatus.target_orientation ?? 0,
+    ...(rawCurrentStatus.motors
+      ? { motors: formatMotorTelemetry(rawCurrentStatus.motors) }
+      : {}),
   };
 }
 
@@ -282,4 +319,8 @@ export interface ChangeModeResponse {
 export interface ChangeWaterBombModeResponse {
   status: string;
   mode: WaterBombMode;
+}
+
+export interface TrajectoryLogResponse extends TrajectoryLogData {
+  status: string;
 }

@@ -7,6 +7,7 @@ import {
   changeWaterBombMode,
   getCurrentStatus,
   getSensorData,
+  getTrajectoryLog,
   isValidMoveCommand,
   moveRobot,
   RobotApiError,
@@ -22,15 +23,20 @@ import {
   Coords,
   CurrentStatus,
   DEFAULT_ENABLED_MODULES,
+  DEFAULT_MOTOR_TELEMETRY,
   EnabledModules,
+  formatMotorTelemetry,
+  MotorTelemetry,
   MovementMode,
   normalizeEnabledModules,
+  RawMotorTelemetry,
   WaterBombMode,
 } from "./types";
 
 const {
   gpsSocket,
   cameraSocket,
+  motorsSocket,
   app,
   io,
 } = initServer();
@@ -41,6 +47,7 @@ let lastBotVideoFrame: string = "";
 let lastSensorData: number[] = [];
 let bombMode: WaterBombMode;
 let hasGpsData = false;
+let lastMotorTelemetry: MotorTelemetry = { ...DEFAULT_MOTOR_TELEMETRY };
 
 let lastBotLocationData: LocationData = {
   coors: {
@@ -137,9 +144,72 @@ app.get("/health", (_req: Request, res: Response) => {
     activeModulesByClients: getActiveModulesSummary(),
     gpsConnected: gpsSocket.isConnected(),
     cameraConnected: cameraSocket.isConnected(),
+    motorsConnected: motorsSocket.isConnected(),
+    motorTelemetry: lastMotorTelemetry,
     currentLocation: hasGpsData ? lastBotLocationData : null,
     currentStatus: lastBotCurrentStatus,
   });
+});
+
+app.get("/trajectory-log", async (_req: Request, res: Response) => {
+  try {
+    const trajectory = await getTrajectoryLog();
+    res.status(200).json({
+      status: "success",
+      ...trajectory,
+    });
+  } catch (error) {
+    if (error instanceof RobotApiError) {
+      res.status(error.statusCode).json({
+        status: "error",
+        code: error.code,
+        message: error.message,
+      });
+      return;
+    }
+
+    res.status(500).json({
+      status: "error",
+      code: "INTERNAL_ERROR",
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+});
+
+app.get("/trajectory-log/download", async (_req: Request, res: Response) => {
+  try {
+    const trajectory = await getTrajectoryLog();
+    if (!trajectory.exists) {
+      res.status(404).json({
+        status: "error",
+        code: "TRAJECTORY_NOT_FOUND",
+        message: `No se encontró el archivo ${trajectory.filename} en el robot`,
+      });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${trajectory.filename}"`
+    );
+    res.status(200).send(trajectory.csv);
+  } catch (error) {
+    if (error instanceof RobotApiError) {
+      res.status(error.statusCode).json({
+        status: "error",
+        code: error.code,
+        message: error.message,
+      });
+      return;
+    }
+
+    res.status(500).json({
+      status: "error",
+      code: "INTERNAL_ERROR",
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
 });
 
 app.post("/control-robot", async (req: Request, res: Response) => {
@@ -261,6 +331,26 @@ cameraSocket.onMessage((rawData) => {
 });
 
 // ==========================================
+// Telemetría de motores (rampa suave)
+// ==========================================
+
+motorsSocket.onMessage((rawData) => {
+  const txtJson = rawData.toString();
+  if (!isValidJson(txtJson)) {
+    return;
+  }
+
+  const parsed = JSON.parse(txtJson) as Partial<RawMotorTelemetry>;
+  lastMotorTelemetry = formatMotorTelemetry(parsed, lastMotorTelemetry);
+
+  clientsPool.forEach((socket) => {
+    if (getClientModules(socket).motors) {
+      socket.emit("receive-motor-telemetry", lastMotorTelemetry);
+    }
+  });
+});
+
+// ==========================================
 // Conexiones Socket.IO (Frontend)
 // ==========================================
 
@@ -274,6 +364,10 @@ io.on("connection", (socket) => {
     socket.emit("receive-gps-update", lastBotLocationData.coors);
     socket.emit("receive-gps-speed", lastBotLocationData.speed);
     socket.emit("receive-gps-orientation", lastBotLocationData.orientation);
+  }
+
+  if (getClientModules(socket).motors) {
+    socket.emit("receive-motor-telemetry", lastMotorTelemetry);
   }
 
   // Enviar estado conocido inmediatamente y refrescar desde el robot si responde
@@ -306,6 +400,9 @@ io.on("connection", (socket) => {
       socket.emit("receive-gps-update", lastBotLocationData.coors);
       socket.emit("receive-gps-speed", lastBotLocationData.speed);
       socket.emit("receive-gps-orientation", lastBotLocationData.orientation);
+    }
+    if (updated.motors && !previous.motors) {
+      socket.emit("receive-motor-telemetry", lastMotorTelemetry);
     }
   });
 
@@ -454,6 +551,16 @@ io.on("connection", (socket) => {
     }
   );
 
+  // Obtener el archivo trayectoria.csv + resumen estadístico desde el robot
+  socket.on("get-trajectory-log", async () => {
+    try {
+      const trajectory = await getTrajectoryLog();
+      socket.emit("receive-trajectory-log", trajectory);
+    } catch (error) {
+      emitRobotError(socket, "get-trajectory-log", error);
+    }
+  });
+
   // Parada de seguridad al perder la conexión del cliente (solo si tenía motores activos)
   socket.on("disconnect", async (reason) => {
     console.log(`Cliente desconectado (${socket.id}): ${reason}`);
@@ -480,6 +587,7 @@ async function handleServerShutdown(signal: string): Promise<void> {
   const shouldStopMotors = anyClientUsesMotors() || lastBotCurrentStatus.running;
   gpsSocket.close();
   cameraSocket.close();
+  motorsSocket.close();
   if (shouldStopMotors) {
     await stopRobotSafely(`apagado del servidor (${signal})`);
   }
