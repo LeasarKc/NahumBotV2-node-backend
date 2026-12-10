@@ -47,68 +47,6 @@ export enum WaterBombMode {
   FILL = "fill",
 }
 
-export interface RawMotorTelemetry {
-  left_pulse_us: number;
-  right_pulse_us: number;
-  target_left_pulse_us: number;
-  target_right_pulse_us: number;
-  left_speed: number;
-  right_speed: number;
-  target_left_speed: number;
-  target_right_speed: number;
-  ramping: boolean;
-}
-
-export interface MotorTelemetry {
-  leftPulseUs: number;
-  rightPulseUs: number;
-  targetLeftPulseUs: number;
-  targetRightPulseUs: number;
-  leftSpeed: number;
-  rightSpeed: number;
-  targetLeftSpeed: number;
-  targetRightSpeed: number;
-  ramping: boolean;
-}
-
-export const DEFAULT_MOTOR_TELEMETRY: MotorTelemetry = {
-  leftPulseUs: 1500,
-  rightPulseUs: 1500,
-  targetLeftPulseUs: 1500,
-  targetRightPulseUs: 1500,
-  leftSpeed: 0,
-  rightSpeed: 0,
-  targetLeftSpeed: 0,
-  targetRightSpeed: 0,
-  ramping: false,
-};
-
-export function formatMotorTelemetry(
-  raw: Partial<RawMotorTelemetry> | null | undefined,
-  fallback: MotorTelemetry = DEFAULT_MOTOR_TELEMETRY
-): MotorTelemetry {
-  if (!raw || typeof raw !== "object") {
-    return { ...fallback };
-  }
-  const num = (v: unknown, fb: number) =>
-    Number.isFinite(Number(v)) ? Number(v) : fb;
-
-  return {
-    leftPulseUs: num(raw.left_pulse_us, fallback.leftPulseUs),
-    rightPulseUs: num(raw.right_pulse_us, fallback.rightPulseUs),
-    targetLeftPulseUs: num(raw.target_left_pulse_us, fallback.targetLeftPulseUs),
-    targetRightPulseUs: num(
-      raw.target_right_pulse_us,
-      fallback.targetRightPulseUs
-    ),
-    leftSpeed: num(raw.left_speed, fallback.leftSpeed),
-    rightSpeed: num(raw.right_speed, fallback.rightSpeed),
-    targetLeftSpeed: num(raw.target_left_speed, fallback.targetLeftSpeed),
-    targetRightSpeed: num(raw.target_right_speed, fallback.targetRightSpeed),
-    ramping: Boolean(raw.ramping),
-  };
-}
-
 export interface RawCurrentStatus {
   movement_mode: MovementMode;
   running: boolean;
@@ -116,7 +54,6 @@ export interface RawCurrentStatus {
   bombIsOn?: boolean;
   target_coords?: { latitude: number; longitude: number };
   target_orientation?: number;
-  motors?: RawMotorTelemetry;
 }
 
 export interface CurrentStatus {
@@ -126,7 +63,6 @@ export interface CurrentStatus {
   movementSpeed: number;
   targetCoords: Coords;
   targetOrientation: number;
-  motors?: MotorTelemetry;
 }
 
 export interface EnabledModules {

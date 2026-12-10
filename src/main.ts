@@ -23,20 +23,15 @@ import {
   Coords,
   CurrentStatus,
   DEFAULT_ENABLED_MODULES,
-  DEFAULT_MOTOR_TELEMETRY,
   EnabledModules,
-  formatMotorTelemetry,
-  MotorTelemetry,
   MovementMode,
   normalizeEnabledModules,
-  RawMotorTelemetry,
   WaterBombMode,
 } from "./types";
 
 const {
   gpsSocket,
   cameraSocket,
-  motorsSocket,
   app,
   io,
 } = initServer();
@@ -47,7 +42,6 @@ let lastBotVideoFrame: string = "";
 let lastSensorData: number[] = [];
 let bombMode: WaterBombMode;
 let hasGpsData = false;
-let lastMotorTelemetry: MotorTelemetry = { ...DEFAULT_MOTOR_TELEMETRY };
 
 let lastBotLocationData: LocationData = {
   coors: {
@@ -144,8 +138,6 @@ app.get("/health", (_req: Request, res: Response) => {
     activeModulesByClients: getActiveModulesSummary(),
     gpsConnected: gpsSocket.isConnected(),
     cameraConnected: cameraSocket.isConnected(),
-    motorsConnected: motorsSocket.isConnected(),
-    motorTelemetry: lastMotorTelemetry,
     currentLocation: hasGpsData ? lastBotLocationData : null,
     currentStatus: lastBotCurrentStatus,
   });
@@ -214,6 +206,7 @@ app.get("/trajectory-log/download", async (_req: Request, res: Response) => {
 
 app.post("/control-robot", async (req: Request, res: Response) => {
   const action = req.body?.action;
+  const speed = req.body?.speed;
 
   if (!isValidMoveCommand(action)) {
     res.status(400).json({
@@ -225,7 +218,7 @@ app.post("/control-robot", async (req: Request, res: Response) => {
   }
 
   try {
-    const currentStatus = await moveRobot(action);
+    const currentStatus = await moveRobot(action, speed);
     broadcastCurrentStatus(currentStatus);
 
     res.status(200).json({
@@ -331,26 +324,6 @@ cameraSocket.onMessage((rawData) => {
 });
 
 // ==========================================
-// Telemetría de motores (rampa suave)
-// ==========================================
-
-motorsSocket.onMessage((rawData) => {
-  const txtJson = rawData.toString();
-  if (!isValidJson(txtJson)) {
-    return;
-  }
-
-  const parsed = JSON.parse(txtJson) as Partial<RawMotorTelemetry>;
-  lastMotorTelemetry = formatMotorTelemetry(parsed, lastMotorTelemetry);
-
-  clientsPool.forEach((socket) => {
-    if (getClientModules(socket).motors) {
-      socket.emit("receive-motor-telemetry", lastMotorTelemetry);
-    }
-  });
-});
-
-// ==========================================
 // Conexiones Socket.IO (Frontend)
 // ==========================================
 
@@ -364,10 +337,6 @@ io.on("connection", (socket) => {
     socket.emit("receive-gps-update", lastBotLocationData.coors);
     socket.emit("receive-gps-speed", lastBotLocationData.speed);
     socket.emit("receive-gps-orientation", lastBotLocationData.orientation);
-  }
-
-  if (getClientModules(socket).motors) {
-    socket.emit("receive-motor-telemetry", lastMotorTelemetry);
   }
 
   // Enviar estado conocido inmediatamente y refrescar desde el robot si responde
@@ -401,16 +370,21 @@ io.on("connection", (socket) => {
       socket.emit("receive-gps-speed", lastBotLocationData.speed);
       socket.emit("receive-gps-orientation", lastBotLocationData.orientation);
     }
-    if (updated.motors && !previous.motors) {
-      socket.emit("receive-motor-telemetry", lastMotorTelemetry);
-    }
   });
 
-  // Control continuo de motores: forward | backward | turn_left | turn_right | stop
-  socket.on("move", async (command: unknown) => {
+  // Control continuo de motores: string ("forward") o { command, speed } atómico
+  socket.on("move", async (payload: unknown) => {
     if (!getClientModules(socket).motors) {
       console.log(`Evento "move" ignorado (${socket.id}): módulo motors desactivado.`);
       return;
+    }
+
+    let command: unknown = payload;
+    let speed: unknown = undefined;
+    if (typeof payload === "object" && payload !== null) {
+      const obj = payload as { command?: unknown; action?: unknown; speed?: unknown };
+      command = obj.command ?? obj.action;
+      speed = obj.speed;
     }
 
     if (!isValidMoveCommand(command)) {
@@ -426,9 +400,11 @@ io.on("connection", (socket) => {
       return;
     }
 
-    console.log(`Dirección recibida (${socket.id}): ${command}`);
+    console.log(
+      `Dirección recibida (${socket.id}): ${command}${speed !== undefined ? ` (vel ${speed})` : ""}`
+    );
     try {
-      const updatedStatus = await moveRobot(command);
+      const updatedStatus = await moveRobot(command, speed);
       broadcastCurrentStatus(updatedStatus);
     } catch (error) {
       emitRobotError(socket, "move", error);
@@ -587,7 +563,6 @@ async function handleServerShutdown(signal: string): Promise<void> {
   const shouldStopMotors = anyClientUsesMotors() || lastBotCurrentStatus.running;
   gpsSocket.close();
   cameraSocket.close();
-  motorsSocket.close();
   if (shouldStopMotors) {
     await stopRobotSafely(`apagado del servidor (${signal})`);
   }

@@ -2,7 +2,6 @@ import axios from "axios";
 import { ROBOT_API_URL, ROBOT_REQUEST_TIMEOUT_MS } from "./constants";
 import {
   CurrentStatus,
-  formatMotorTelemetry,
   isValidMoveCommand,
   MoveCommand,
   MovementMode,
@@ -74,7 +73,10 @@ function handleAxiosError(error: unknown, fallbackMessage: string): never {
   throw new RobotApiError(`${fallbackMessage}: ${message}`, 500, "UNKNOWN_ERROR");
 }
 
-export async function moveRobot(command: unknown): Promise<CurrentStatus> {
+export async function moveRobot(
+  command: unknown,
+  speed?: unknown
+): Promise<CurrentStatus> {
   if (!isValidMoveCommand(command)) {
     throw new RobotApiError(
       `Acción inválida "${String(command)}". Valores permitidos: ${VALID_MOVE_COMMANDS.join(", ")}`,
@@ -83,11 +85,25 @@ export async function moveRobot(command: unknown): Promise<CurrentStatus> {
     );
   }
 
+  let normalizedSpeed: number | undefined;
+  if (speed !== undefined && speed !== null) {
+    const parsed = Number(speed);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      throw new RobotApiError(
+        `Velocidad inválida "${String(speed)}". Debe ser un número entre 0 y 100.`,
+        400,
+        "INVALID_SPEED"
+      );
+    }
+    normalizedSpeed = Math.round(parsed);
+  }
+
   try {
     const response = await backendClient.post<MovementResponse>(
       "/control-robot",
       {
         action: command,
+        ...(normalizedSpeed !== undefined ? { speed: normalizedSpeed } : {}),
       }
     );
 
@@ -275,9 +291,6 @@ function formatCurrentStatus(
       longitude: rawCurrentStatus.target_coords?.longitude ?? 0,
     },
     targetOrientation: rawCurrentStatus.target_orientation ?? 0,
-    ...(rawCurrentStatus.motors
-      ? { motors: formatMotorTelemetry(rawCurrentStatus.motors) }
-      : {}),
   };
 }
 
