@@ -5,13 +5,16 @@ import {
   changeSpeed,
   changeTarget,
   changeWaterBombMode,
+  formatCurrentStatus,
   getCurrentStatus,
   getSensorData,
   getTrajectoryLog,
   isValidMoveCommand,
   moveRobot,
   RobotApiError,
+  setPropulsionArm,
   stopRobotSafely,
+  triggerEstop,
   VALID_MOVE_COMMANDS,
 } from "./backend-client";
 import { initServer } from "./bootstrap/server";
@@ -19,6 +22,7 @@ import { ROBOT_API_URL } from "./constants";
 import { isValidJson } from "./helpers";
 import {
   LocationData,
+  RawCurrentStatus,
   RawLocationData,
   Coords,
   CurrentStatus,
@@ -32,6 +36,7 @@ import {
 const {
   gpsSocket,
   cameraSocket,
+  statusSocket,
   app,
   io,
 } = initServer();
@@ -138,6 +143,7 @@ app.get("/health", (_req: Request, res: Response) => {
     activeModulesByClients: getActiveModulesSummary(),
     gpsConnected: gpsSocket.isConnected(),
     cameraConnected: cameraSocket.isConnected(),
+    statusConnected: statusSocket.isConnected(),
     currentLocation: hasGpsData ? lastBotLocationData : null,
     currentStatus: lastBotCurrentStatus,
   });
@@ -324,6 +330,25 @@ cameraSocket.onMessage((rawData) => {
 });
 
 // ==========================================
+// Streaming de estado en tiempo real (/socket-status)
+// ==========================================
+
+statusSocket.onMessage((rawData) => {
+  const txtJson = rawData.toString();
+  if (!isValidJson(txtJson)) {
+    return;
+  }
+
+  try {
+    const rawStatus = JSON.parse(txtJson) as RawCurrentStatus;
+    const formatted = formatCurrentStatus(rawStatus);
+    broadcastCurrentStatus(formatted);
+  } catch (error) {
+    console.warn("Error procesando /socket-status:", error);
+  }
+});
+
+// ==========================================
 // Conexiones Socket.IO (Frontend)
 // ==========================================
 
@@ -424,6 +449,42 @@ io.on("connection", (socket) => {
       broadcastCurrentStatus(updatedStatus);
     } catch (error) {
       emitRobotError(socket, "stop", error);
+    }
+  });
+
+  // Parada de emergencia ROS 2 (E-STOP)
+  socket.on("estop", async () => {
+    console.log(`E-STOP recibido (${socket.id})`);
+    try {
+      const res = await triggerEstop();
+      broadcastCurrentStatus(res.currentStatus);
+      socket.emit("receive-propulsion-action", {
+        action: "estop",
+        status: res.status,
+        message: res.message,
+      });
+    } catch (error) {
+      emitRobotError(socket, "estop", error);
+    }
+  });
+
+  // Armar / desarmar ESCs en ROS 2
+  socket.on("arm", async (payload: unknown) => {
+    const armValue =
+      typeof payload === "boolean"
+        ? payload
+        : Boolean((payload as { arm?: unknown })?.arm);
+    console.log(`Comando arm=${armValue} recibido (${socket.id})`);
+    try {
+      const res = await setPropulsionArm(armValue);
+      broadcastCurrentStatus(res.currentStatus);
+      socket.emit("receive-propulsion-action", {
+        action: armValue ? "arm" : "disarm",
+        status: res.status,
+        message: res.message,
+      });
+    } catch (error) {
+      emitRobotError(socket, "arm", error);
     }
   });
 
@@ -563,6 +624,7 @@ async function handleServerShutdown(signal: string): Promise<void> {
   const shouldStopMotors = anyClientUsesMotors() || lastBotCurrentStatus.running;
   gpsSocket.close();
   cameraSocket.close();
+  statusSocket.close();
   if (shouldStopMotors) {
     await stopRobotSafely(`apagado del servidor (${signal})`);
   }

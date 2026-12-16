@@ -109,6 +109,7 @@ export function initServer(): ServerInstances {
   const wsBaseUrl = ROBOT_API_URL.replace(/^http/, "ws");
   const gpsSocket = createManagedWebSocket(`${wsBaseUrl}/current-location`, "GPS");
   const cameraSocket = createManagedWebSocket(`${wsBaseUrl}/socket-camera`, "cámara");
+  const statusSocket = createManagedWebSocket(`${wsBaseUrl}/socket-status`, "estado");
 
   const server = http.createServer(app);
   const io = new Server(server, {
@@ -127,6 +128,7 @@ export function initServer(): ServerInstances {
   return {
     gpsSocket,
     cameraSocket,
+    statusSocket,
     server,
     app,
     io,
@@ -136,6 +138,7 @@ export function initServer(): ServerInstances {
 export interface ServerInstances {
   gpsSocket: ManagedWebSocket;
   cameraSocket: ManagedWebSocket;
+  statusSocket: ManagedWebSocket;
   server: http.Server;
   io: Server;
   app: express.Application;

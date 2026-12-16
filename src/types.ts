@@ -47,13 +47,38 @@ export enum WaterBombMode {
   FILL = "fill",
 }
 
+export interface RawPropulsionStatus {
+  pulse_left_us: number;
+  pulse_right_us: number;
+  armed: boolean;
+  estop: boolean;
+  use_sim: boolean;
+  watchdog_triggered: boolean;
+  backend: string;
+}
+
+export interface PropulsionStatus {
+  pulseLeftUs: number;
+  pulseRightUs: number;
+  armed: boolean;
+  estop: boolean;
+  useSim: boolean;
+  watchdogTriggered: boolean;
+  backend: string;
+}
+
 export interface RawCurrentStatus {
   movement_mode: MovementMode;
   running: boolean;
   movement_speed: number;
+  current_action?: string;
   bombIsOn?: boolean;
   target_coords?: { latitude: number; longitude: number };
   target_orientation?: number;
+  propulsion?: RawPropulsionStatus;
+  has_camera?: boolean;
+  has_gps?: boolean;
+  has_imu?: boolean;
 }
 
 export interface CurrentStatus {
@@ -61,8 +86,13 @@ export interface CurrentStatus {
   running: boolean;
   bombIsOn: boolean;
   movementSpeed: number;
+  currentAction?: string;
   targetCoords: Coords;
   targetOrientation: number;
+  propulsion?: PropulsionStatus;
+  hasCamera?: boolean;
+  hasGps?: boolean;
+  hasImu?: boolean;
 }
 
 export interface EnabledModules {
@@ -77,8 +107,8 @@ export const DEFAULT_ENABLED_MODULES: EnabledModules = {
   motors: true,
   gps: true,
   camera: true,
-  arduino: true,
-  waterbomb: true,
+  arduino: false,
+  waterbomb: false,
 };
 
 export function normalizeEnabledModules(

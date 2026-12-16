@@ -278,20 +278,95 @@ export async function getTrajectoryLog(): Promise<TrajectoryLogData> {
   }
 }
 
-function formatCurrentStatus(
+export async function triggerEstop(): Promise<{
+  status: string;
+  message: string;
+  currentStatus: CurrentStatus;
+}> {
+  try {
+    const response = await backendClient.post<SafetyActionResponse>("/estop");
+    if (!response.data?.current_status) {
+      throw new RobotApiError("Respuesta inválida al activar E-STOP", 502);
+    }
+    return {
+      status: response.data.status || "success",
+      message: response.data.message || "E-STOP activado",
+      currentStatus: formatCurrentStatus(response.data.current_status),
+    };
+  } catch (error) {
+    handleAxiosError(error, "Error activando E-STOP en el robot");
+  }
+}
+
+export async function setPropulsionArm(arm: boolean): Promise<{
+  status: string;
+  message: string;
+  currentStatus: CurrentStatus;
+}> {
+  try {
+    const response = await backendClient.post<SafetyActionResponse>(
+      "/arm",
+      { arm: Boolean(arm) },
+      { timeout: Math.max(ROBOT_REQUEST_TIMEOUT_MS, 5000) }
+    );
+    if (!response.data?.current_status) {
+      throw new RobotApiError("Respuesta inválida al cambiar estado de armado", 502);
+    }
+    return {
+      status: response.data.status || "success",
+      message:
+        response.data.message || (arm ? "ESCs armados" : "ESCs desarmados"),
+      currentStatus: formatCurrentStatus(response.data.current_status),
+    };
+  } catch (error) {
+    handleAxiosError(error, "Error cambiando estado de armado en el robot");
+  }
+}
+
+export function formatCurrentStatus(
   rawCurrentStatus: RawCurrentStatus
 ): CurrentStatus {
+  const rawProp = rawCurrentStatus.propulsion;
   return {
     movementMode: rawCurrentStatus.movement_mode ?? MovementMode.CONTROL,
     running: Boolean(rawCurrentStatus.running),
     bombIsOn: rawCurrentStatus.bombIsOn ?? false,
     movementSpeed: rawCurrentStatus.movement_speed ?? 0,
+    currentAction: rawCurrentStatus.current_action,
     targetCoords: {
       latitude: rawCurrentStatus.target_coords?.latitude ?? 0,
       longitude: rawCurrentStatus.target_coords?.longitude ?? 0,
     },
     targetOrientation: rawCurrentStatus.target_orientation ?? 0,
+    ...(rawProp
+      ? {
+          propulsion: {
+            pulseLeftUs: Number(rawProp.pulse_left_us ?? 1500),
+            pulseRightUs: Number(rawProp.pulse_right_us ?? 1500),
+            armed: Boolean(rawProp.armed),
+            estop: Boolean(rawProp.estop),
+            useSim: Boolean(rawProp.use_sim),
+            watchdogTriggered: Boolean(rawProp.watchdog_triggered),
+            backend: String(rawProp.backend ?? "unknown"),
+          },
+        }
+      : {}),
+    ...(rawCurrentStatus.has_camera !== undefined
+      ? { hasCamera: Boolean(rawCurrentStatus.has_camera) }
+      : {}),
+    ...(rawCurrentStatus.has_gps !== undefined
+      ? { hasGps: Boolean(rawCurrentStatus.has_gps) }
+      : {}),
+    ...(rawCurrentStatus.has_imu !== undefined
+      ? { hasImu: Boolean(rawCurrentStatus.has_imu) }
+      : {}),
   };
+}
+
+export interface SafetyActionResponse {
+  status: string;
+  message?: string;
+  current_status: RawCurrentStatus;
 }
 
 export interface MovementResponse {
