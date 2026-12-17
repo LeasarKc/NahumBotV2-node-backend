@@ -28,6 +28,7 @@ import {
   CurrentStatus,
   DEFAULT_ENABLED_MODULES,
   EnabledModules,
+  LidarScanData,
   MovementMode,
   normalizeEnabledModules,
   WaterBombMode,
@@ -37,6 +38,7 @@ const {
   gpsSocket,
   cameraSocket,
   statusSocket,
+  lidarSocket,
   app,
   io,
 } = initServer();
@@ -44,6 +46,7 @@ const {
 console.log("Server is running");
 
 let lastBotVideoFrame: string = "";
+let lastLidarScan: LidarScanData | null = null;
 let lastSensorData: number[] = [];
 let bombMode: WaterBombMode;
 let hasGpsData = false;
@@ -79,6 +82,7 @@ function getActiveModulesSummary(): Record<keyof EnabledModules, number> {
     motors: 0,
     gps: 0,
     camera: 0,
+    lidar: 0,
     arduino: 0,
     waterbomb: 0,
   };
@@ -88,6 +92,7 @@ function getActiveModulesSummary(): Record<keyof EnabledModules, number> {
     if (mods.motors) summary.motors += 1;
     if (mods.gps) summary.gps += 1;
     if (mods.camera) summary.camera += 1;
+    if (mods.lidar) summary.lidar += 1;
     if (mods.arduino) summary.arduino += 1;
     if (mods.waterbomb) summary.waterbomb += 1;
   });
@@ -144,6 +149,7 @@ app.get("/health", (_req: Request, res: Response) => {
     gpsConnected: gpsSocket.isConnected(),
     cameraConnected: cameraSocket.isConnected(),
     statusConnected: statusSocket.isConnected(),
+    lidarConnected: lidarSocket.isConnected(),
     currentLocation: hasGpsData ? lastBotLocationData : null,
     currentStatus: lastBotCurrentStatus,
   });
@@ -349,6 +355,29 @@ statusSocket.onMessage((rawData) => {
 });
 
 // ==========================================
+// Streaming de LiDAR (/socket-lidar)
+// ==========================================
+
+lidarSocket.onMessage((rawData) => {
+  const txtJson = rawData.toString();
+  if (!isValidJson(txtJson)) {
+    return;
+  }
+
+  try {
+    const scan = JSON.parse(txtJson) as LidarScanData;
+    lastLidarScan = scan;
+    clientsPool.forEach((socket) => {
+      if (getClientModules(socket).lidar) {
+        socket.emit("receive-lidar-scan", scan);
+      }
+    });
+  } catch (error) {
+    console.warn("Error procesando /socket-lidar:", error);
+  }
+});
+
+// ==========================================
 // Conexiones Socket.IO (Frontend)
 // ==========================================
 
@@ -362,6 +391,10 @@ io.on("connection", (socket) => {
     socket.emit("receive-gps-update", lastBotLocationData.coors);
     socket.emit("receive-gps-speed", lastBotLocationData.speed);
     socket.emit("receive-gps-orientation", lastBotLocationData.orientation);
+  }
+
+  if (lastLidarScan && getClientModules(socket).lidar) {
+    socket.emit("receive-lidar-scan", lastLidarScan);
   }
 
   // Enviar estado conocido inmediatamente y refrescar desde el robot si responde
@@ -625,6 +658,7 @@ async function handleServerShutdown(signal: string): Promise<void> {
   gpsSocket.close();
   cameraSocket.close();
   statusSocket.close();
+  lidarSocket.close();
   if (shouldStopMotors) {
     await stopRobotSafely(`apagado del servidor (${signal})`);
   }

@@ -79,6 +79,7 @@ export interface RawCurrentStatus {
   has_camera?: boolean;
   has_gps?: boolean;
   has_imu?: boolean;
+  has_lidar?: boolean;
 }
 
 export interface CurrentStatus {
@@ -93,12 +94,24 @@ export interface CurrentStatus {
   hasCamera?: boolean;
   hasGps?: boolean;
   hasImu?: boolean;
+  hasLidar?: boolean;
+}
+
+export interface LidarScanData {
+  frame_id: string;
+  range_min: number;
+  range_max: number;
+  points: [number, number][];
+  min_distance_m: number | null;
+  valid_count: number;
+  total_count: number;
 }
 
 export interface EnabledModules {
   motors: boolean;
   gps: boolean;
   camera: boolean;
+  lidar: boolean;
   arduino: boolean;
   waterbomb: boolean;
 }
@@ -107,6 +120,7 @@ export const DEFAULT_ENABLED_MODULES: EnabledModules = {
   motors: true,
   gps: true,
   camera: true,
+  lidar: true,
   arduino: false,
   waterbomb: false,
 };
@@ -130,6 +144,10 @@ export function normalizeEnabledModules(
       typeof candidate.camera === "boolean"
         ? candidate.camera
         : fallback.camera,
+    lidar:
+      typeof candidate.lidar === "boolean"
+        ? candidate.lidar
+        : fallback.lidar,
     arduino:
       typeof candidate.arduino === "boolean"
         ? candidate.arduino

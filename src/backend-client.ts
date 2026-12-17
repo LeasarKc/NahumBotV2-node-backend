@@ -360,6 +360,9 @@ export function formatCurrentStatus(
     ...(rawCurrentStatus.has_imu !== undefined
       ? { hasImu: Boolean(rawCurrentStatus.has_imu) }
       : {}),
+    ...(rawCurrentStatus.has_lidar !== undefined
+      ? { hasLidar: Boolean(rawCurrentStatus.has_lidar) }
+      : {}),
   };
 }
 

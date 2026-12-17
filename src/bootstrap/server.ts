@@ -110,6 +110,7 @@ export function initServer(): ServerInstances {
   const gpsSocket = createManagedWebSocket(`${wsBaseUrl}/current-location`, "GPS");
   const cameraSocket = createManagedWebSocket(`${wsBaseUrl}/socket-camera`, "cámara");
   const statusSocket = createManagedWebSocket(`${wsBaseUrl}/socket-status`, "estado");
+  const lidarSocket = createManagedWebSocket(`${wsBaseUrl}/socket-lidar`, "LiDAR");
 
   const server = http.createServer(app);
   const io = new Server(server, {
@@ -129,6 +130,7 @@ export function initServer(): ServerInstances {
     gpsSocket,
     cameraSocket,
     statusSocket,
+    lidarSocket,
     server,
     app,
     io,
@@ -139,6 +141,7 @@ export interface ServerInstances {
   gpsSocket: ManagedWebSocket;
   cameraSocket: ManagedWebSocket;
   statusSocket: ManagedWebSocket;
+  lidarSocket: ManagedWebSocket;
   server: http.Server;
   io: Server;
   app: express.Application;
