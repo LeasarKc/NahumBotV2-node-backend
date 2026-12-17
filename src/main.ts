@@ -12,8 +12,12 @@ import {
   isValidMoveCommand,
   moveRobot,
   RobotApiError,
+  setCollectorGate,
   setPropulsionArm,
+  setVisionOverlay,
+  setVisualServoing,
   stopRobotSafely,
+  triggerCollectorAction,
   triggerEstop,
   VALID_MOVE_COMMANDS,
 } from "./backend-client";
@@ -518,6 +522,47 @@ io.on("connection", (socket) => {
       });
     } catch (error) {
       emitRobotError(socket, "arm", error);
+    }
+  });
+
+  // Alternar etiquetas de visión IA sobre el stream de cámara
+  socket.on("set-vision-overlay", async (enabled: unknown) => {
+    try {
+      const res = await setVisionOverlay(Boolean(enabled));
+      broadcastCurrentStatus(res.currentStatus);
+    } catch (error) {
+      emitRobotError(socket, "set-vision-overlay", error);
+    }
+  });
+
+  // Habilitar / deshabilitar seguimiento visual (/cmd_vel_vision)
+  socket.on("set-visual-servoing", async (enabled: unknown) => {
+    try {
+      const res = await setVisualServoing(Boolean(enabled));
+      broadcastCurrentStatus(res.currentStatus);
+    } catch (error) {
+      emitRobotError(socket, "set-visual-servoing", error);
+    }
+  });
+
+  // Abrir / cerrar compuerta de recolección manualmente
+  socket.on("collector-gate", async (open: unknown) => {
+    try {
+      const res = await setCollectorGate(Boolean(open));
+      broadcastCurrentStatus(res.currentStatus);
+    } catch (error) {
+      emitRobotError(socket, "collector-gate", error);
+    }
+  });
+
+  // Ejecutar secuencia completa /collector/collect (Action ROS 2)
+  socket.on("collector-collect", async (openDurationS?: unknown) => {
+    try {
+      const duration = typeof openDurationS === "number" ? openDurationS : 2.5;
+      const res = await triggerCollectorAction(duration);
+      broadcastCurrentStatus(res.currentStatus);
+    } catch (error) {
+      emitRobotError(socket, "collector-collect", error);
     }
   });
 

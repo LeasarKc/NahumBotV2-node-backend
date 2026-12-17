@@ -67,6 +67,49 @@ export interface PropulsionStatus {
   backend: string;
 }
 
+export interface VisionDetectionItem {
+  label: string;
+  confidence: number;
+  cx_norm: number;
+  cy_norm: number;
+  distance_m: number;
+  bearing_rad: number;
+}
+
+export interface RawVisionStatus {
+  overlay_enabled: boolean;
+  has_debug_image: boolean;
+  backend: string;
+  inference_ms: number;
+  detections: VisionDetectionItem[];
+}
+
+export interface VisionStatus {
+  overlayEnabled: boolean;
+  hasDebugImage: boolean;
+  backend: string;
+  inferenceMs: number;
+  detections: VisionDetectionItem[];
+}
+
+export interface RawCollectorStatus {
+  state: string;
+  gate_open: boolean;
+  active: boolean;
+  use_sim: boolean;
+  capture_confirmed: boolean;
+  total_collected: number;
+}
+
+export interface CollectorStatus {
+  state: string;
+  gateOpen: boolean;
+  active: boolean;
+  useSim: boolean;
+  captureConfirmed: boolean;
+  totalCollected: number;
+}
+
 export interface RawCurrentStatus {
   movement_mode: MovementMode;
   running: boolean;
@@ -76,6 +119,8 @@ export interface RawCurrentStatus {
   target_coords?: { latitude: number; longitude: number };
   target_orientation?: number;
   propulsion?: RawPropulsionStatus;
+  vision?: RawVisionStatus;
+  collector?: RawCollectorStatus;
   has_camera?: boolean;
   has_gps?: boolean;
   has_imu?: boolean;
@@ -91,6 +136,8 @@ export interface CurrentStatus {
   targetCoords: Coords;
   targetOrientation: number;
   propulsion?: PropulsionStatus;
+  vision?: VisionStatus;
+  collector?: CollectorStatus;
   hasCamera?: boolean;
   hasGps?: boolean;
   hasImu?: boolean;

@@ -323,10 +323,92 @@ export async function setPropulsionArm(arm: boolean): Promise<{
   }
 }
 
+export async function setVisionOverlay(enabled: boolean): Promise<{
+  status: string;
+  overlayEnabled: boolean;
+  currentStatus: CurrentStatus;
+}> {
+  try {
+    const response = await backendClient.put<SafetyActionResponse & { overlay_enabled?: boolean }>(
+      "/vision/overlay",
+      { enabled: Boolean(enabled) }
+    );
+    return {
+      status: response.data?.status || "success",
+      overlayEnabled: Boolean(response.data?.overlay_enabled ?? enabled),
+      currentStatus: formatCurrentStatus(response.data.current_status),
+    };
+  } catch (error) {
+    handleAxiosError(error, "Error cambiando overlay de visión IA");
+  }
+}
+
+export async function setVisualServoing(enabled: boolean): Promise<{
+  status: string;
+  message: string;
+  currentStatus: CurrentStatus;
+}> {
+  try {
+    const response = await backendClient.put<SafetyActionResponse>(
+      "/vision/servoing",
+      { enabled: Boolean(enabled) }
+    );
+    return {
+      status: response.data?.status || "success",
+      message: response.data?.message || "Control visual actualizado",
+      currentStatus: formatCurrentStatus(response.data.current_status),
+    };
+  } catch (error) {
+    handleAxiosError(error, "Error cambiando control visual");
+  }
+}
+
+export async function setCollectorGate(open: boolean): Promise<{
+  status: string;
+  message: string;
+  currentStatus: CurrentStatus;
+}> {
+  try {
+    const response = await backendClient.post<SafetyActionResponse>(
+      "/collector/gate",
+      { open: Boolean(open) }
+    );
+    return {
+      status: response.data?.status || "success",
+      message: response.data?.message || (open ? "Compuerta abierta" : "Compuerta cerrada"),
+      currentStatus: formatCurrentStatus(response.data.current_status),
+    };
+  } catch (error) {
+    handleAxiosError(error, "Error accionando compuerta de recolección");
+  }
+}
+
+export async function triggerCollectorAction(openDurationS = 2.5): Promise<{
+  status: string;
+  message: string;
+  currentStatus: CurrentStatus;
+}> {
+  try {
+    const response = await backendClient.post<SafetyActionResponse>(
+      "/collector/collect",
+      { open_duration_s: Number(openDurationS) || 2.5 }
+    );
+    return {
+      status: response.data?.status || "success",
+      message: response.data?.message || "Recolección iniciada",
+      currentStatus: formatCurrentStatus(response.data.current_status),
+    };
+  } catch (error) {
+    handleAxiosError(error, "Error iniciando acción de recolección");
+  }
+}
+
 export function formatCurrentStatus(
   rawCurrentStatus: RawCurrentStatus
 ): CurrentStatus {
   const rawProp = rawCurrentStatus.propulsion;
+  const rawVis = rawCurrentStatus.vision;
+  const rawCol = rawCurrentStatus.collector;
   return {
     movementMode: rawCurrentStatus.movement_mode ?? MovementMode.CONTROL,
     running: Boolean(rawCurrentStatus.running),
@@ -348,6 +430,29 @@ export function formatCurrentStatus(
             useSim: Boolean(rawProp.use_sim),
             watchdogTriggered: Boolean(rawProp.watchdog_triggered),
             backend: String(rawProp.backend ?? "unknown"),
+          },
+        }
+      : {}),
+    ...(rawVis
+      ? {
+          vision: {
+            overlayEnabled: Boolean(rawVis.overlay_enabled),
+            hasDebugImage: Boolean(rawVis.has_debug_image),
+            backend: String(rawVis.backend ?? "none"),
+            inferenceMs: Number(rawVis.inference_ms ?? 0),
+            detections: Array.isArray(rawVis.detections) ? rawVis.detections : [],
+          },
+        }
+      : {}),
+    ...(rawCol
+      ? {
+          collector: {
+            state: String(rawCol.state ?? "CLOSED"),
+            gateOpen: Boolean(rawCol.gate_open),
+            active: Boolean(rawCol.active),
+            useSim: Boolean(rawCol.use_sim),
+            captureConfirmed: Boolean(rawCol.capture_confirmed),
+            totalCollected: Number(rawCol.total_collected ?? 0),
           },
         }
       : {}),
